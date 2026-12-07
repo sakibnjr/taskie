@@ -1,0 +1,18 @@
+# This folder also holds the Mugnee website sections; only Taskie is tracked here.
+/*
+!/.gitignore
+!/README.md
+!/mugnee-multi-task-extension/
+!/taskie-android/
+
+# Extension: no packed builds
+/mugnee-multi-task-extension/*.zip
+
+# Android: build output and local machine files (the ready APK Taskie.apk is kept)
+/taskie-android/.gradle/
+/taskie-android/.kotlin/
+/taskie-android/build/
+/taskie-android/app/build/
+/taskie-android/local.properties
+/taskie-android/.idea/
+*.iml
