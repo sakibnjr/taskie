@@ -67,35 +67,79 @@ async function addTasksInPage(tasks, type, delay) {
   return { ok, failed: failedTasks.length, failedTasks };
 }
 
-// Click a task's own Start / Done button on the Mugnee 360 page (injected into the page).
-// Works without knowing the page's class names: it finds the element that shows the task
-// title, then walks up to the nearest container that holds a matching button.
+// Click a task's own Start / Pause / Done button on the Mugnee 360 page (injected into the page).
+// Mugnee 360 (Dec 2026): each task in My Work Plan is a `.mwl` block with the title in
+// <strong title="...">, an icon-only ✓ (`.mwl-check`, "Mark <title> done"), a Pause button
+// (`.is-pause`, "Pause <title>") and a "Resume" / Start button. Falls back to a generic search
+// (find the title, walk up to the nearest matching button) if the markup changes again.
 // Also refreshes the extension's data right after the click.
-function clickTaskInPage(title, label) {
+async function clickTaskInPage(title, label) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const norm = (s) => String(s || "").replace(/\s+/g, " ").trim().toLowerCase();
   const want = norm(title);
-  const words = label === "Start" ? ["start", "start work", "start task", "resume"]
+  const words = label === "Start" ? ["start", "start work", "start task", "resume", "resume work"]
     : label === "Done" ? ["done", "mark done", "mark as done", "complete", "finish"]
     : label === "Pause" ? ["pause", "pause work", "pause task", "hold"]
     : [norm(label)];
-  const isMatch = (b) => !b.disabled && words.includes(norm(b.textContent || b.getAttribute("aria-label") || b.title));
-  // Elements whose own text is the task title (skip big containers).
-  const titles = [...document.querySelectorAll("body *")].filter((e) =>
-    e.children.length <= 2 && norm(e.textContent) === want && !e.closest("button"));
-  for (const t of titles) {
-    let box = t.parentElement;
-    for (let i = 0; i < 6 && box; i++) {
-      // Stop before a container that holds more than one task.
-      const btn = [...box.querySelectorAll("button, [role=button]")].find(isMatch);
-      if (btn) {
-        btn.click();
-        setTimeout(() => { try { window.__mta && window.__mta.sync(); } catch (e) {} }, 1200);
-        return "ok";
+  const visible = (e) => !!e && (e.checkVisibility ? e.checkVisibility() : e.offsetParent !== null);
+
+  const isMatch = (b) => {
+    if (b.disabled || b.getAttribute("aria-disabled") === "true") return false;
+    const a = norm(b.getAttribute("aria-label")), tx = norm(b.textContent), ti = norm(b.title), cls = " " + b.className + " ";
+    if (label === "Done" && !/not done|undo|reopen/.test(a + " " + ti)) {
+      if (cls.includes(" mwl-check ") || /^mark .+ done$/.test(a)) return true;
+    }
+    if (label === "Pause" && (cls.includes(" is-pause ") || a.startsWith("pause "))) return true;
+    if (label === "Start" && (/ is-(start|resume|play) /.test(cls) || /^(start|resume) /.test(a))) return true;
+    return [a, tx, ti].some((v) => v && words.includes(v));
+  };
+  const buttonsIn = (box) => [...box.querySelectorAll("button, [role=button]")].filter(isMatch);
+
+  // New layout: the task's own .mwl block.
+  const findRow = () => [...document.querySelectorAll(".mwl")].find((row) => {
+    const s = row.querySelector(".mwl-text strong, strong[title]");
+    return s && norm(s.getAttribute("title") || s.textContent) === want;
+  });
+  // Any layout: an element whose own text is the title, then up to 6 parents.
+  const findGeneric = () => {
+    const titles = [...document.querySelectorAll("body *")].filter((e) =>
+      e.children.length <= 2 && (norm(e.textContent) === want || norm(e.getAttribute("title")) === want) && !e.closest("button:not(.mwl-main)"));
+    for (const t of titles) {
+      let box = t.parentElement;
+      for (let i = 0; i < 6 && box; i++) {
+        const btn = buttonsIn(box)[0];
+        if (btn) return btn;
+        box = box.parentElement;
       }
-      box = box.parentElement;
+    }
+    return null;
+  };
+  const find = () => { const row = findRow(); return (row && buttonsIn(row)[0]) || findGeneric(); };
+
+  let btn = find();
+  if (!btn) {
+    // The task may be hidden by another tab (Done, Pending...): show Today's, then All work.
+    for (const name of ["today's", "all work"]) {
+      const tab = [...document.querySelectorAll(".mwp-tabs [role=tab], [role=tablist] [role=tab]")]
+        .find((b) => norm((b.querySelector("span") || b).textContent) === name);
+      if (!tab) continue;
+      tab.click();
+      await sleep(700);
+      if ((btn = find())) break;
     }
   }
-  if (!titles.length) return "Task not found on the Mugnee 360 page. Open My Work Plan (Today).";
-  return "The " + label + " button for this task was not found on the Mugnee 360 page.";
-}
+  if (!btn) {
+    return findRow() || [...document.querySelectorAll("strong[title]")].some((e) => norm(e.getAttribute("title")) === want)
+      ? "The " + label + " button for this task was not found on the Mugnee 360 page."
+      : "Task not found on the Mugnee 360 page. Open My Workspace (My Work Plan, Today).";
+  }
 
+  // Note which dialogs are already open, so a new one (e.g. "Save start time & Done") can be noticed.
+  const dlgs = () => [...document.querySelectorAll("dialog, [role=dialog], [aria-modal=true]")].filter(visible);
+  const before = new Set(dlgs());
+  btn.click();
+  setTimeout(() => { try { window.__mta && window.__mta.sync(); } catch (e) {} }, 1200);
+  await sleep(600);
+  if (dlgs().some((d) => !before.has(d))) return "Mugnee 360 opened a dialog for this task. Finish it on the Mugnee 360 page.";
+  return "ok";
+}

@@ -35,6 +35,8 @@ function el(tag, cls, text) {
 
 function spentOf(rec, now) {
   if (!rec) return 0;
+  // Mugnee 360 reports the worked time itself: workedSeconds + the current run (runningSince).
+  if (typeof rec.worked === "number") return rec.worked + (rec.running ? Math.max(0, now - rec.running) : 0);
   let t = rec.sessions.reduce((sum, [s, e]) => sum + (e - s), 0);
   if (rec.running) t += now - rec.running;
   return t;
@@ -42,6 +44,13 @@ function spentOf(rec, now) {
 
 function timeToday(now) {
   if (!tracker || !tracker.tasks) return 0;
+  // Prefer the site's own "… worked" figure for today (read from My Work Plan).
+  const td = tracker.today, d0 = new Date();
+  const dayNow = d0.getFullYear() + "-" + String(d0.getMonth() + 1).padStart(2, "0") + "-" + String(d0.getDate()).padStart(2, "0");
+  if (td && td.day === dayNow) {
+    const anyRunning = (tracker.list || []).some((t) => t.status === "in-progress");
+    return td.ms + (td.running && anyRunning ? Math.max(0, now - td.at) : 0);
+  }
   const d = new Date();
   const start = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   // Merge all sessions of all tasks, so time when two tasks ran together counts once.
@@ -342,7 +351,7 @@ function renderWork() {
     timer.dataset.title = t.title;
     meta.append(timer);
     const bits = [];
-    if (rec && rec.running) bits.push((rec.approx ? "Tracking since " : "Started ") + fmtTime(rec.running));
+    if (rec && rec.running) bits.push((rec.approx ? "Tracking since " : "Started ") + fmtTime(rec.started || rec.running));
     if (t.priority) bits.push(t.priority);
     if (bits.length) meta.append(el("span", "", "· " + bits.join(" · ")));
     left.append(meta);
@@ -356,7 +365,7 @@ function renderWork() {
       for (const x of runs.slice(1)) {
         const row = el("div", "cur-row");
         const name = el("div", "cur-row-name", x.t.title);
-        name.title = x.t.title + (x.rec && x.rec.running ? " · started " + fmtTime(x.rec.running) : "");
+        name.title = x.t.title + (x.rec && x.rec.running ? " · started " + fmtTime(x.rec.started || x.rec.running) : "");
         const tm = el("b", "timer cur-row-time", fmtClock(spentOf(x.rec, now)));
         tm.dataset.title = x.t.title;
         row.append(name, tm, actionButton("Pause", "cur-pause sm", x.t.title, "bars", true), actionButton("Done", "cur-done sm", x.t.title, "check", true));

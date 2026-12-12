@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Taskie",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "description": "Taskie: your little task buddy for Mugnee 360. See what is running, what is next and how long it took, add many tasks at once, and get gentle reminders.",
   "icons": {
     "16": "icons/icon16.png",

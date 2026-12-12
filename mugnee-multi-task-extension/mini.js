@@ -13,6 +13,8 @@ let expanded = false; // floating window shows the task list under the bar
 const pad = (n) => String(n).padStart(2, "0");
 function spentOf(rec, now) {
   if (!rec) return 0;
+  // Mugnee 360 reports the worked time itself: workedSeconds + the current run (runningSince).
+  if (typeof rec.worked === "number") return rec.worked + (rec.running ? Math.max(0, now - rec.running) : 0);
   let t = (rec.sessions || []).reduce((s, [a, b]) => s + (b - a), 0);
   if (rec.running) t += now - rec.running;
   return t;
@@ -93,7 +95,7 @@ function renderBar(doc, root) {
     const title = el("div", "mb-title", t.title);
     title.title = t.title;
     const bits = [];
-    if (rec && rec.running) bits.push("Started " + fmtTime(rec.running));
+    if (rec && rec.running) bits.push("Started " + fmtTime(rec.started || rec.running));
     if (running.length > 1) bits.push("+" + (running.length - 1) + " more running");
     txt.append(title, el("div", "mb-sub", bits.join(" · ")));
     const time = el("div", "mb-time", fmtClock(spentOf(rec, now)));

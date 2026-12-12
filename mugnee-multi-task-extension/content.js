@@ -5,7 +5,7 @@
 // on 2026-12-06 and the old `article.wp-item` markup disappeared).
 (() => {
   // Already running in this page (popup injects this file again): do nothing.
-  const VERSION = 8;
+  const VERSION = 9;
   if (window.__mta && window.__mta.v === VERSION) return;
 
   const KEY = "mta-tracker";
@@ -30,6 +30,17 @@
   };
 
   let lastReason = "";
+  const SCHEMA = 2; // 2 = times come from the site (runningSince / workedSeconds), 2026-12-12
+
+  // "1h 18m worked" from the My Work Plan progress line (only when it shows today).
+  const pageWorkedMs = () => {
+    const day = document.querySelector('input[aria-label="Show work for date"]');
+    if (day && day.value && day.value !== todayStr()) return null;
+    const box = document.querySelector(".mwp-progress");
+    const m = box && box.textContent.match(/(?:(\d+)\s*h)?\s*(?:(\d+)\s*m(?:in)?)?\s+worked/i);
+    if (!m || (!m[1] && !m[2])) return null;
+    return ((+m[1] || 0) * 60 + (+m[2] || 0)) * 60000;
+  };
 
   const getJson = async (url) => {
     const r = await fetch(url, { credentials: "include" });
@@ -101,7 +112,13 @@
     const mine = items.filter((i) => !me || !i.employeeId || i.employeeId === me);
     const list = [];
     for (const i of mine) {
-      const status = normStatus(i.status);
+      let status = normStatus(i.status);
+      // Mugnee 360 (Dec 2026) keeps a paused task "in-progress"; only runningSince says it is running now.
+      const runningSince = ts(i.runningSince);
+      if ("runningSince" in i) {
+        if (status === "in-progress" && !runningSince) status = "paused";
+        else if (status === "paused" && runningSince) status = "in-progress";
+      }
       const due = String(i.dueDate || "").slice(0, 10);
       const doneAt = ts(i.doneAt);
       let keep = false;
@@ -117,6 +134,9 @@
         // Possible start times (first start, last resume, last change); the right one is picked per session.
         starts: [ts(i.resumedAt), ts(i.startedAt), ts(i.updatedAt)].filter(Boolean),
         pausedAt: ts(i.pausedAt),
+        runningSince,
+        startedAt: ts(i.startedAt),
+        worked: typeof i.workedSeconds === "number" ? i.workedSeconds * 1000 : null,
         doneAt,
         updatedAt: ts(i.updatedAt),
         createdAt: ts(i.createdAt),
@@ -144,6 +164,11 @@
       const t0 = Date.now();
       const data = (await chrome.storage.local.get(KEY))[KEY] || { tasks: {} };
       data.tasks = data.tasks || {};
+      if (data.schema !== SCHEMA) {
+        // Old timers were guessed from the previous site version and are wrong: start clean.
+        for (const rec of Object.values(data.tasks)) { rec.sessions = []; rec.running = null; }
+        data.schema = SCHEMA;
+      }
       const seenTitles = new Set();
 
       for (const t of list) {
@@ -151,7 +176,19 @@
         const rec = data.tasks[t.title] || (data.tasks[t.title] = { sessions: [], running: null, status: null });
         const lastEnd = rec.sessions.length ? rec.sessions[rec.sessions.length - 1][1] : 0;
 
-        if (t.status === "in-progress") {
+        if (t.worked !== null) rec.worked = t.worked; else delete rec.worked;
+        rec.started = t.startedAt || null;
+
+        if (t.status === "in-progress" && t.runningSince) {
+          // Exact start of the current run, from the site.
+          if (rec.running && rec.running !== t.runningSince) {
+            // Paused and resumed between two reads: close the old run where it was paused.
+            const end = t.pausedAt && t.pausedAt > rec.running && t.pausedAt <= t.runningSince ? t.pausedAt : t.runningSince;
+            if (end > rec.running) rec.sessions.push([rec.running, end]);
+          }
+          rec.running = Math.min(t.runningSince, t0);
+          rec.approx = false;
+        } else if (t.status === "in-progress") {
           // Session start from the site: the earliest of startedAt / resumedAt / updatedAt
           // that is after the previous session ended (after a pause, that is the resume time).
           const valid = t.starts.filter((x) => x <= t0 && x >= lastEnd);
@@ -191,6 +228,8 @@
 
       data.list = list.map(({ title, status, priority, reason }) => ({ title, status, priority, reason }));
       data.updatedAt = t0;
+      const pw = pageWorkedMs();
+      if (pw !== null) data.today = { ms: pw, at: t0, day: todayStr(), running: list.some((t) => t.status === "in-progress") };
       data.apiOk = true;
       await chrome.storage.local.set({ [KEY]: data });
       return "ok";
@@ -208,7 +247,13 @@
     clearTimeout(timer);
     timer = setTimeout(() => sync().catch(() => {}), 1500);
   };
-  new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
+  // Ignore the page's own ticking clocks, or the API would be read every few seconds.
+  const isTick = (m) => {
+    const n = m.target.nodeType === 1 ? m.target : m.target.parentElement;
+    return !!(n && n.closest && n.closest(".mwl-clock, time, [class*='clock'], [class*='timer']"));
+  };
+  new MutationObserver((muts) => { if (!muts.every(isTick)) schedule(); })
+    .observe(document.body, { childList: true, subtree: true, characterData: true });
   setInterval(() => sync(true).catch(() => {}), 30000);
   sync(true).catch(() => {});
 
